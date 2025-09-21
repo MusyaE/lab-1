@@ -1,0 +1,159 @@
+from matplotlib.colors import ListedColormap
+from numpy.random import Generator, PCG64
+import matplotlib.pyplot as plt
+import numpy as np
+
+seed = None  # "Затравка" для генератора псевдослучайных чисел
+rs = Generator(PCG64(seed))
+colors = ["#49423D", "green", "orange"]
+cmap = ListedColormap(colors)
+
+m, n = 200, 200  # Размеры клеточного поля (длина и ширина соответственно)
+T = 0.8 * m * n  # Доля клеток с деревьями от общего их количества
+F = 1  # Число изначально горящих деревьев от общего количества клеток с деревьями
+p_g = 32 * 10 ** -3  # Вероятность вырастания нового дерева
+p_f = 2e-5  # Вероятность случайного воспламенения дерева (молния)
+time = 505  # Модельное время (число обновлений автомата)
+
+
+def plot_grid(grid, ax=None, **kw):
+    if ax is None:
+        fig, ax = plt.subplots()
+    img = ax.imshow(grid, cmap=cmap, interpolation='nearest', vmin=0, vmax=2)
+    ax.set_title("Лесной пожар")
+    return ax, img
+
+
+def init_grid(m, n, T_ratio=0.8, F_ratio=0.01):
+    # Создать пустое клеточное поле (0 - пусто, 1 - дерево, 2 - огонь)
+    grid = np.zeros((m, n), dtype=int)
+
+    # Заполнить деревьями
+    fill_trees(grid, T_ratio)
+
+    # Воспламенить деревья
+    fire_trees(grid, F_ratio)
+
+    return grid
+
+
+# Вспомогательные функции
+def fill_trees(grid, T_ratio):
+    total_cells = grid.size
+    tree_cells = int(T_ratio * total_cells)
+
+    # Случайным образом выбираем позиции для деревьев
+    positions = rs.choice(total_cells, tree_cells, replace=False)
+
+    # Преобразуем линейные индексы в координаты
+    rows, cols = np.unravel_index(positions, grid.shape)
+
+    # Устанавливаем деревья (значение 1)
+    grid[rows, cols] = 1
+
+
+def fire_trees(grid, F_ratio):
+    # Находим все позиции с деревьями
+    tree_positions = np.where(grid == 1)
+    tree_count = len(tree_positions[0])
+
+    if tree_count > 0:
+        # Выбираем случайные деревья для поджигания
+        fire_count = max(1, int(F_ratio * tree_count))
+        fire_indices = rs.choice(tree_count, fire_count, replace=False)
+
+        # Поджигаем выбранные деревья
+        grid[tree_positions[0][fire_indices], tree_positions[1][fire_indices]] = 2
+
+
+def update(grid, p_g, p_f):
+    new_grid = grid.copy()
+
+    # Векторизованная проверка соседей для огня
+    fire_mask = grid == 2
+
+    # Создаем маску для клеток, которые загорятся от соседей
+    # Используем свертку для подсчета горящих соседей
+    kernel = np.array([[1, 1, 1],
+                       [1, 0, 1],
+                       [1, 1, 1]])
+
+    # Свертка для подсчета горящих соседей
+    from scipy.signal import convolve2d
+    fire_neighbors = convolve2d(fire_mask.astype(int), kernel, mode='same', boundary='fill', fillvalue=0)
+
+    # Деревья загораются от соседей
+    tree_mask = grid == 1
+    ignite_from_neighbors = (tree_mask & (fire_neighbors > 0))
+    new_grid[ignite_from_neighbors] = 2
+
+    # Случайное возгорание деревьев
+    random_ignite = (tree_mask & (rs.random(grid.shape) < p_f))
+    new_grid[random_ignite] = 2
+
+    # Огонь гаснет
+    new_grid[fire_mask] = 0
+
+    # Рост новых деревьев на пустых местах
+    empty_mask = grid == 0
+    grow_trees = (empty_mask & (rs.random(grid.shape) < p_g))
+    new_grid[grow_trees] = 1
+
+    return new_grid
+
+
+def simulate(grid, time, p_g, p_f, show_animation=True):
+    if show_animation:
+        fig, ax = plt.subplots(figsize=(8, 8))
+        ax, img = plot_grid(grid, ax)
+        plt.ion()  # Включение интерактивного режима
+
+    # Статистика
+    stats = {
+        'empty': [],
+        'trees': [],
+        'fire': []
+    }
+
+    for t in range(time):
+        # Обновляем статистику
+        stats['empty'].append(np.sum(grid == 0))
+        stats['trees'].append(np.sum(grid == 1))
+        stats['fire'].append(np.sum(grid == 2))
+
+        if show_animation and t % 5 == 0:  # Обновляем изображение каждые 5 шагов
+            img.set_data(grid)
+            ax.set_title(f"Лесной пожар - шаг {t}")
+            plt.pause(0.01)
+
+        # Обновляем состояние
+        grid = update(grid, p_g, p_f)
+
+    if show_animation:
+        plt.ioff()  # Выключение интерактивного режима
+        plt.show()
+
+    # Построение графика статистики
+    plt.figure(figsize=(10, 6))
+    plt.plot(stats['empty'], label='Пустые клетки', color='gray')
+    plt.plot(stats['trees'], label='Деревья', color='green')
+    plt.plot(stats['fire'], label='Огонь', color='orange')
+    plt.xlabel('Время')
+    plt.ylabel('Количество клеток')
+    plt.title('Динамика лесного пожара')
+    plt.legend()
+    plt.grid(True, alpha=0.3)
+    plt.show()
+
+    return grid, stats
+
+
+# Запуск симуляции
+grid = init_grid(m, n, T_ratio=0.8, F_ratio=0.01)
+result, stats = simulate(grid, time, p_g, p_f, show_animation=True)
+
+# Вывод финальной статистики
+print("Финальная статистика:")
+print(f"Пустые клетки: {stats['empty'][-1]}")
+print(f"Деревья: {stats['trees'][-1]}")
+print(f"Огонь: {stats['fire'][-1]}")
